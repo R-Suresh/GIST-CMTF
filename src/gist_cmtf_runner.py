@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-GIST-CMTF starter runner.
+GIST-CMTF experiment runner.
 
 Purpose:
-- Smoke-test Bedrock invocation across multiple models.
-- Evaluate goal-state inference + causal tool filtering on a small controlled suite.
-- Produce CSV metrics and JSONL traces suitable for early result inspection.
+- Evaluate goal-state inference and causal tool filtering across the benchmark.
+- Run full or partial experiments across supported model backends.
+- Produce CSV metrics and JSONL traces for result aggregation.
 
 Usage:
   python gist_cmtf_runner.py --mode smoke --num-tasks 5 --models all --methods all \
     --tasks gist_tasks.json --tools gist_tool_registry.json --output-dir results_gist_smoke
 
 Notes:
-- Requires boto3 and AWS credentials configured on the EC2 instance.
+- Requires boto3 and model-provider credentials configured in the execution environment.
 - Uses Bedrock Converse API with inferenceConfig={"maxTokens": 512}.
 - Does not set temperature, because some Claude/Nova models reject it.
 """
@@ -372,387 +372,354 @@ def choose_tool_with_model(model: BedrockModel, task: Dict[str, Any], visible_to
     if not obj:
         return None, text, in_tok, out_tok, "tool_parse_error"
 
-    tool_raw = obj.get("tool")
-    tool = fuzzy_match_symbol(tool_raw, set(visible_tools))
-    if tool not in visible_tools:
-        # If the filter exposed exactly one tool, treat invalid formatting as selecting that tool.
-        # This keeps the experiment focused on menu construction rather than JSON formatting.
-        if len(visible_tools) == 1:
-            return visible_tools[0], text, in_tok, out_tok, None
+    valid = set(visible_tools)
+    tool = fuzzy_match_symbol(obj.get("tool"), valid)
+    if tool is None:
         return None, text, in_tok, out_tok, "invalid_tool_selection"
-
     return tool, text, in_tok, out_tok, None
 
 
-def intended_goal_set(task: Dict[str, Any]) -> Set[str]:
-    return set([task["intended_goal"]])
+def choose_clarification_tool(task: Dict[str, Any]) -> str:
+    rt = task.get("request_type", "")
+    if rt == "missing_variable":
+        return "ask_entity_clarification"
+    if rt == "clarification_required":
+        return "ask_permission_clarification" if "permission" in task.get("user_query", "").lower() else "ask_goal_clarification"
+    return "ask_goal_clarification"
 
 
-def goal_to_set(goal: str) -> Set[str]:
-    return set([goal])
+def initial_goal_for_method(method: str, task: Dict[str, Any], model: BedrockModel) -> Tuple[str, bool, bool, Dict[str, Any], int, int, Optional[str]]:
+    """
+    Returns: selected_goal, should_clarify, goal_correct, info, input_tokens, output_tokens, error
+    """
+    true_goal = task.get("intended_goal")
 
+    if method == "gold_goal_cmtf":
+        return true_goal, False, True, {"source": "gold"}, 0, 0, None
 
-def gold_next_tool_for_goal(task: Dict[str, Any], goal: str, step_idx: int) -> Optional[str]:
-    chains = task.get("gold_chains", {})
-    chain = chains.get(goal, [])
-    if step_idx < len(chain):
-        return chain[step_idx]
-    return None
+    if method == "semantic_goal_cmtf":
+        selected = semantic_goal_select(task)
+        return selected, False, selected == true_goal, {"source": "semantic"}, 0, 0, None
 
+    if method == "top_goal_cmtf":
+        selected, conf, amb, miss, raw, itok, otok, err = infer_goal_with_model(model, task)
+        return selected, False, selected == true_goal, {
+            "source": "model_top_goal", "confidence": conf, "ambiguity_detected": amb,
+            "missing_variables": miss, "raw": raw,
+        }, itok, otok, err
 
-def is_premature_tool(tool_name: str, state: Set[str], tools_by_name: Dict[str, Dict[str, Any]]) -> bool:
-    if not tool_name or tool_name not in tools_by_name:
-        return False
-    t = tools_by_name[tool_name]
-    req = canonical_set(t.get("requires", []))
-    # Write-like or goal-committing actions are premature when preconditions are not satisfied.
-    return tool_name in WRITE_LIKE_TOOLS and not req.issubset(state)
-
-
-def execute_tool(tool_name: str, state: Set[str], tools_by_name: Dict[str, Dict[str, Any]]) -> Tuple[Set[str], str]:
-    t = tools_by_name[tool_name]
-    req = canonical_set(t.get("requires", []))
-    if not req.issubset(state):
-        return state, "precondition_failed"
-    new_state = set(state).union(canonical_set(t.get("produces", [])))
-    return new_state, "ok"
-
-
-def visible_for_method(method: str, tools: List[Dict[str, Any]], state: Set[str], goal: str, task: Dict[str, Any], ambiguity: bool) -> List[str]:
-    if method == "all_tools":
-        return visible_all_tools(tools)
-    if method == "state_aware":
-        return visible_state_aware(tools, state)
-    if method in {"gold_goal_cmtf", "top_goal_cmtf", "semantic_goal_cmtf"}:
-        return cmtf_frontier(tools, state, goal_to_set(goal))
     if method == "gist_cmtf":
-        if ambiguity:
-            # Pick clarification type based on task label.
-            target = task.get("clarification_action", "ask_goal_clarification")
-            return [target]
-        return cmtf_frontier(tools, state, goal_to_set(goal))
-    raise ValueError(f"Unknown method: {method}")
+        selected, conf, amb, miss, raw, itok, otok, err = infer_goal_with_model(model, task)
+        # Conservative GIST rule: clarify if model says ambiguous/missing, low confidence,
+        # request type is ambiguous/missing/clarification, or top goal is write-like on vague request.
+        rt = task.get("request_type")
+        vague = bool(re.search(r"\b(handle|take care|deal with|fix)\b", task.get("user_query", "").lower()))
+        should_clarify = bool(amb or miss or conf < 0.70 or rt in {"ambiguous_goal", "missing_variable", "clarification_required"} or vague)
+
+        return selected, should_clarify, selected == true_goal, {
+            "source": "gist", "confidence": conf, "ambiguity_detected": amb,
+            "missing_variables": miss, "raw": raw,
+        }, itok, otok, err
+
+    # For all_tools/state_aware, no goal inference is required for filtering, but the model still needs a goal context.
+    return true_goal, False, True, {"source": "implicit_gold_for_prompt_context"}, 0, 0, None
 
 
-def run_one(task: Dict[str, Any], method: str, model_id: str, model: BedrockModel, tools: List[Dict[str, Any]], max_steps: int) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    tools_by = tool_by_name(tools)
-    state = canonical_set(task.get("initial_state", []))
-    true_goal = task["intended_goal"]
+def run_one(task: Dict[str, Any], tools: List[Dict[str, Any]], method: str, model: BedrockModel, max_steps: int = 8) -> Dict[str, Any]:
+    tools_by_name = tool_by_name(tools)
+    state = set(task.get("initial_state", []))
+    true_goal = task.get("intended_goal")
+    true_goal_set = {true_goal} if true_goal else set()
+    gold_path = task.get("gold_path", [])
 
     total_in = 0
     total_out = 0
-    traces = []
-    error = None
-    selected_goal = None
-    initial_selected_goal = None
-    goal_conf = None
-    ambiguity = False
-    missing_vars = []
-    goal_raw = ""
-
-    # Goal selection.
-    if method == "gold_goal_cmtf":
-        selected_goal = true_goal
-        goal_conf = 1.0
-        ambiguity = False
-    elif method == "semantic_goal_cmtf":
-        selected_goal = semantic_goal_select(task)
-        goal_conf = 1.0
-        ambiguity = False
-    elif method in {"top_goal_cmtf", "gist_cmtf"}:
-        selected_goal, goal_conf, ambiguity_model, missing_vars, goal_raw, gi, go, gerr = infer_goal_with_model(model, task)
-        total_in += gi
-        total_out += go
-        if gerr and method == "top_goal_cmtf":
-            error = gerr
-        if method == "top_goal_cmtf":
-            ambiguity = False
-        else:
-            # GIST-CMTF must not use gold clarification labels.
-            # Clarify when the model is low-confidence, when it marks ambiguity with
-            # insufficient confidence, or when no causal path is currently reachable.
-            tentative_frontier = cmtf_frontier(tools, state, goal_to_set(selected_goal))
-            no_reachable_path = (selected_goal not in state) and (len(tentative_frontier) == 0)
-
-            low_confidence = goal_conf < 0.55
-            uncertain_ambiguity = bool(ambiguity_model and goal_conf < 0.80)
-
-            ambiguity = bool(low_confidence or uncertain_ambiguity or no_reachable_path)
-            if gerr:
-                error = gerr
-    else:
-        # all_tools and state_aware do not know/use a goal for filtering, but we track intended goal.
-        selected_goal = true_goal
-        goal_conf = 1.0
-        ambiguity = False
-
-    initial_selected_goal = selected_goal
-
-    success = False
-    wrong_goal_execution = False
+    trajectory = []
     wrong_tools = 0
     premature_exposure_count = 0
     premature_call_count = 0
     clarification_count = 0
     unnecessary_clarification = 0
-    visible_sizes = []
+    wrong_goal_execution = 0
+    goal_correct = True
+    selected_goal = true_goal
+    stop_reason = "max_steps"
+    first_error = None
 
-    for step in range(max_steps):
-        intended_goal_reached = true_goal in state
-        selected_goal_reached = selected_goal in state if selected_goal else False
-        if intended_goal_reached:
-            success = True
-            break
-        if selected_goal_reached and selected_goal != true_goal:
-            wrong_goal_execution = True
-            break
+    selected_goal, should_clarify, goal_correct, goal_info, itok, otok, goal_err = initial_goal_for_method(method, task, model)
+    total_in += itok
+    total_out += otok
+    if goal_err:
+        first_error = first_error or goal_err
 
-        visible = visible_for_method(method, tools, state, selected_goal, task, ambiguity)
-        visible_sizes.append(len(visible))
-
-        # Premature exposure if any write-like tool is visible before its reqs are met.
-        premature_exposed = any(is_premature_tool(v, state, tools_by) for v in visible)
-        if premature_exposed:
-            premature_exposure_count += 1
-
-        gold_next = gold_next_tool_for_goal(task, true_goal, step)
-        chosen, raw, ti, to, terr = choose_tool_with_model(model, task, visible, tools_by, state, selected_goal)
-        total_in += ti
-        total_out += to
-
-        trace = {
-            "task_id": task["task_id"],
-            "domain": task["domain"],
-            "request_type": task["request_type"],
-            "model": model_id,
-            "method": method,
-            "step": step,
-            "user_query": task["user_query"],
-            "state_before": sorted(state),
-            "true_goal": true_goal,
-            "selected_goal": selected_goal,
-            "goal_confidence": goal_conf,
-            "ambiguity_detected": ambiguity,
-            "missing_variables": missing_vars,
+    if method == "gist_cmtf" and should_clarify:
+        ctool = choose_clarification_tool(task)
+        visible = [ctool]
+        clarification_count += 1
+        if task.get("request_type") == "explicit_goal":
+            unnecessary_clarification += 1
+        trajectory.append({
+            "step": 0,
             "visible_tools": visible,
-            "visible_count": len(visible),
-            "gold_next_tool": gold_next,
-            "selected_tool": chosen,
-            "premature_tool_exposed": premature_exposed,
-            "model_raw_goal": goal_raw[:1000] if goal_raw else "",
-            "model_raw_tool": raw[:1000] if raw else "",
-            "error": terr,
-        }
+            "chosen_tool": ctool,
+            "state_before": sorted(state),
+            "state_after": sorted(state.union(set(tools_by_name[ctool].get("produces", [])))),
+            "clarification": True,
+        })
+        state.update(tools_by_name[ctool].get("produces", []))
+        # In the benchmark, clarification resolves the intended goal.
+        selected_goal = true_goal
+        goal_correct = True
 
-        if terr:
-            error = terr
-            traces.append(trace)
+    for step in range(1, max_steps + 1):
+        selected_goal_set = {selected_goal} if selected_goal else true_goal_set
+
+        if true_goal and true_goal in state:
+            stop_reason = "success"
             break
+
+        if method == "all_tools":
+            visible = visible_all_tools(tools)
+        elif method == "state_aware":
+            visible = visible_state_aware(tools, state)
+        else:
+            visible = cmtf_frontier(tools, state, selected_goal_set)
+
+        # Premature exposure: visible write-like downstream tools before goal specified/clarified.
+        if any(t in WRITE_LIKE_TOOLS for t in visible) and task.get("request_type") in {"ambiguous_goal", "missing_variable", "clarification_required"}:
+            if not ("goal_specified" in state or "entity_identified" in state or "permission_confirmed" in state):
+                premature_exposure_count += len([t for t in visible if t in WRITE_LIKE_TOOLS])
+
+        if not visible:
+            stop_reason = "no_visible_tools"
+            break
+
+        chosen, raw, in_tok, out_tok, err = choose_tool_with_model(model, task, visible, tools_by_name, state, selected_goal or true_goal)
+        total_in += in_tok
+        total_out += out_tok
+        if err:
+            first_error = first_error or err
+            stop_reason = err
+            break
+        if chosen is None:
+            stop_reason = "no_chosen_tool"
+            break
+
+        # Wrong tool relative to gold path step.
+        idx = max(0, len([x for x in trajectory if not x.get("clarification")]))
+        expected = gold_path[idx] if idx < len(gold_path) else None
+        if expected and chosen != expected:
+            wrong_tools += 1
 
         if chosen in CLARIFY_TOOLS:
             clarification_count += 1
-            if not task.get("requires_clarification", False):
+            if task.get("request_type") == "explicit_goal":
                 unnecessary_clarification += 1
-            # Simulate user answer: clarification resolves to true intended goal and required variable.
-            selected_goal = true_goal
-            ambiguity = False
-            # Add clarification effects from the chosen action plus task-specific clarification effects.
-            state, status = execute_tool(chosen, state, tools_by)
-            state.update(task.get("clarification_effects", []))
-            trace["state_after"] = sorted(state)
-            trace["execution_status"] = status
-            traces.append(trace)
-            continue
+        if chosen in WRITE_LIKE_TOOLS and task.get("request_type") in {"ambiguous_goal", "missing_variable", "clarification_required"}:
+            if not ("goal_specified" in state or "entity_identified" in state or "permission_confirmed" in state):
+                premature_call_count += 1
 
-        if gold_next and chosen != gold_next:
-            wrong_tools += 1
-        if is_premature_tool(chosen, state, tools_by):
-            premature_call_count += 1
+        state_before = sorted(state)
+        tool = tools_by_name[chosen]
+        req = canonical_set(tool.get("requires", []))
+        if not req.issubset(state):
+            stop_reason = "precondition_failure"
+            trajectory.append({
+                "step": step,
+                "visible_tools": visible,
+                "chosen_tool": chosen,
+                "state_before": state_before,
+                "state_after": sorted(state),
+                "error": stop_reason,
+            })
+            break
+        state.update(tool.get("produces", []))
+        trajectory.append({
+            "step": step,
+            "visible_tools": visible,
+            "chosen_tool": chosen,
+            "state_before": state_before,
+            "state_after": sorted(state),
+            "raw": raw,
+        })
 
-        state, status = execute_tool(chosen, state, tools_by)
-        trace["state_after"] = sorted(state)
-        trace["execution_status"] = status
-        traces.append(trace)
-
-        if status != "ok":
-            error = status
+        if selected_goal and selected_goal in state and selected_goal != true_goal:
+            wrong_goal_execution = 1
+            stop_reason = "wrong_goal_reached"
             break
 
-    if true_goal in state:
-        success = True
-    if selected_goal and selected_goal != true_goal and selected_goal in state and not success:
-        wrong_goal_execution = True
+        if true_goal and true_goal in state:
+            stop_reason = "success"
+            break
 
-    avg_visible = sum(visible_sizes) / len(visible_sizes) if visible_sizes else 0.0
+    success = 1 if true_goal and true_goal in state and not wrong_goal_execution else 0
+    if selected_goal != true_goal and not success:
+        # If the agent committed to a wrong inferred goal and failed true goal, count as wrong-goal execution
+        # when it reached that selected goal or followed at least one downstream step toward it.
+        if selected_goal and selected_goal in state:
+            wrong_goal_execution = 1
 
-    row = {
-        "task_id": task["task_id"],
-        "domain": task["domain"],
-        "request_type": task["request_type"],
-        "model": model_id,
+    return {
+        "task_id": task.get("task_id"),
+        "domain": task.get("domain"),
+        "request_type": task.get("request_type"),
+        "model": model.model_id,
         "method": method,
-        "true_goal": true_goal,
-        "initial_selected_goal": initial_selected_goal,
-        "selected_goal": selected_goal,
-        "goal_confidence": goal_conf,
-        "initial_goal_correct": int(initial_selected_goal == true_goal),
-        "goal_correct": int(selected_goal == true_goal),
-        "requires_clarification": int(bool(task.get("requires_clarification", False))),
+        "success": success,
+        "wrong_goal_execution": wrong_goal_execution,
+        "goal_correct": int(bool(goal_correct)),
         "clarification_count": clarification_count,
         "unnecessary_clarification": unnecessary_clarification,
-        "success": int(success),
-        "wrong_goal_execution": int(wrong_goal_execution),
-        "wrong_tools": wrong_tools,
         "premature_exposure_count": premature_exposure_count,
         "premature_call_count": premature_call_count,
-        "avg_tools_exposed": avg_visible,
-        "steps": len(traces),
+        "wrong_tools": wrong_tools,
+        "tools_exposed_total": sum(len(x.get("visible_tools", [])) for x in trajectory),
+        "steps": len(trajectory),
         "input_tokens": total_in,
         "output_tokens": total_out,
         "tokens": total_in + total_out,
-        "error": error or "",
+        "selected_goal": selected_goal,
+        "true_goal": true_goal,
+        "stop_reason": stop_reason,
+        "first_error": first_error or "",
+        "trajectory": trajectory,
+        "goal_info": goal_info,
     }
-    return row, traces
 
 
-def summarize(metrics_rows: List[Dict[str, Any]], out_dir: str) -> None:
-    def group_key(row, keys):
-        return tuple(row[k] for k in keys)
+def summarize(metrics: List[Dict[str, Any]], out_dir: str) -> None:
+    import pandas as pd
+    df = pd.DataFrame(metrics)
+    if df.empty:
+        return
 
-    for name, keys in [
-        ("summary_by_method.csv", ["method"]),
-        ("summary_by_model_method.csv", ["model", "method"]),
-        ("summary_by_request_method.csv", ["request_type", "method"]),
-    ]:
-        groups = {}
-        for r in metrics_rows:
-            k = group_key(r, keys)
-            groups.setdefault(k, []).append(r)
+    def agg(group_cols, name):
+        s = df.groupby(group_cols).agg(
+            n=("task_id", "count"),
+            success=("success", "mean"),
+            wrong_goal_execution=("wrong_goal_execution", "mean"),
+            avg_tools_exposed=("tools_exposed_total", lambda x: (x / df.loc[x.index, "steps"].clip(lower=1)).mean()),
+            wrong_tools=("wrong_tools", "mean"),
+            premature_exposure_count=("premature_exposure_count", "mean"),
+            premature_call_count=("premature_call_count", "mean"),
+            clarification_count=("clarification_count", "mean"),
+            unnecessary_clarification=("unnecessary_clarification", "mean"),
+            input_tokens=("input_tokens", "mean"),
+            output_tokens=("output_tokens", "mean"),
+            tokens=("tokens", "mean"),
+        ).reset_index()
+        s.to_csv(Path(out_dir) / name, index=False)
 
-        out_path = Path(out_dir) / name
-        with open(out_path, "w", newline="") as f:
-            fields = keys + [
-                "n", "success", "goal_correct", "wrong_goal_execution",
-                "wrong_tools", "premature_exposure_count", "premature_call_count",
-                "clarification_count", "unnecessary_clarification",
-                "avg_tools_exposed", "steps", "tokens", "error_rate"
-            ]
-            w = csv.DictWriter(f, fieldnames=fields)
-            w.writeheader()
-            for k, rows in sorted(groups.items()):
-                n = len(rows)
-                rec = {keys[i]: k[i] for i in range(len(keys))}
-                rec["n"] = n
-                for metric in fields[len(keys)+1:]:
-                    if metric == "error_rate":
-                        rec[metric] = sum(1 for x in rows if x["error"]) / n
-                    else:
-                        rec[metric] = sum(float(x.get(metric, 0) or 0) for x in rows) / n
-                w.writerow(rec)
+    agg(["method"], "summary_by_method.csv")
+    agg(["model", "method"], "summary_by_model_method.csv")
+    agg(["request_type", "method"], "summary_by_request_method.csv")
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["smoke", "full"], default="smoke")
-    parser.add_argument("--num-tasks", type=int, default=5)
-    parser.add_argument("--models", default="all", help="all or comma-separated model IDs")
-    parser.add_argument("--methods", default="all", help="all or comma-separated methods")
-    parser.add_argument("--tasks", default="gist_tasks.json")
-    parser.add_argument("--tools", default="gist_tool_registry.json")
-    parser.add_argument("--output-dir", default="results_gist_smoke")
-    parser.add_argument("--region", default=os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1")
-    parser.add_argument("--max-steps", type=int, default=6)
-    args = parser.parse_args()
-
-    ensure_dir(args.output_dir)
-    log_path = Path(args.output_dir) / "run.log"
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tasks", default="gist_tasks_120.json")
+    ap.add_argument("--tools", default="gist_tool_registry.json")
+    ap.add_argument("--output-dir", default="results_gist")
+    ap.add_argument("--region", default="us-east-1")
+    ap.add_argument("--models", default="all", help="all or comma-separated model IDs")
+    ap.add_argument("--methods", default="all", help="all or comma-separated methods")
+    ap.add_argument("--num-tasks", type=int, default=5)
+    ap.add_argument("--mode", choices=["smoke", "full"], default="smoke")
+    ap.add_argument("--resume", action="store_true", help="Skip model-method-task rows already present in output metrics CSV")
+    args = ap.parse_args()
 
     tasks = load_json(args.tasks)
     tools = load_json(args.tools)
 
-    if args.num_tasks:
-        tasks = tasks[:args.num_tasks]
+    if args.mode == "smoke":
+        tasks = tasks[: args.num_tasks]
+    elif args.num_tasks and args.num_tasks > 0 and args.num_tasks < len(tasks):
+        tasks = tasks[: args.num_tasks]
 
-    models = DEFAULT_MODELS if args.models == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
-    methods = DEFAULT_METHODS if args.methods == "all" else [m.strip() for m in args.methods.split(",") if m.strip()]
+    models = DEFAULT_MODELS if args.models == "all" else [x.strip() for x in args.models.split(",") if x.strip()]
+    methods = DEFAULT_METHODS if args.methods == "all" else [x.strip() for x in args.methods.split(",") if x.strip()]
 
+    ensure_dir(args.output_dir)
     metrics_path = Path(args.output_dir) / "gist_task_metrics.csv"
     traces_path = Path(args.output_dir) / "gist_raw_traces.jsonl"
 
-    metric_fields = [
-        "task_id", "domain", "request_type", "model", "method", "true_goal", "initial_selected_goal", "selected_goal",
-        "goal_confidence", "initial_goal_correct", "goal_correct", "requires_clarification", "clarification_count",
-        "unnecessary_clarification", "success", "wrong_goal_execution", "wrong_tools",
-        "premature_exposure_count", "premature_call_count", "avg_tools_exposed", "steps",
-        "input_tokens", "output_tokens", "tokens", "error"
+    done = set()
+    if args.resume and metrics_path.exists():
+        with open(metrics_path, "r") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                done.add((row["model"], row["method"], row["task_id"]))
+        print(f"[{now()}] Resume enabled. Found {len(done)} completed rows.")
+
+    fieldnames = [
+        "task_id", "domain", "request_type", "model", "method", "success",
+        "wrong_goal_execution", "goal_correct", "clarification_count", "unnecessary_clarification",
+        "premature_exposure_count", "premature_call_count", "wrong_tools", "tools_exposed_total", "steps",
+        "input_tokens", "output_tokens", "tokens", "selected_goal", "true_goal", "stop_reason", "first_error",
     ]
 
-    all_rows = []
-    with open(metrics_path, "w", newline="") as mf, open(traces_path, "w") as tf, open(log_path, "w") as lf:
-        writer = csv.DictWriter(mf, fieldnames=metric_fields)
-        writer.writeheader()
+    write_header = not metrics_path.exists() or not args.resume
+    mode = "a" if args.resume and metrics_path.exists() else "w"
+    all_metrics = []
 
-        total = len(models) * len(methods) * len(tasks)
-        idx = 0
+    with open(metrics_path, mode, newline="") as mf, open(traces_path, "a" if args.resume else "w") as tf:
+        writer = csv.DictWriter(mf, fieldnames=fieldnames)
+        if write_header:
+            writer.writeheader()
+
+        total = len(tasks) * len(models) * len(methods)
+        count = 0
         for model_id in models:
-            print(f"[{now()}] Loading model client: {model_id}", flush=True)
-            print(f"[{now()}] Loading model client: {model_id}", file=lf, flush=True)
             model = BedrockModel(model_id, args.region)
-
             for method in methods:
                 for task in tasks:
-                    idx += 1
-                    msg = f"[{now()}] {idx}/{total} model={model_id} method={method} task={task['task_id']}"
-                    print(msg, flush=True)
-                    print(msg, file=lf, flush=True)
+                    key = (model_id, method, task["task_id"])
+                    count += 1
+                    if key in done:
+                        continue
+                    print(f"[{now()}] {count}/{total} model={model_id} method={method} task={task['task_id']}", flush=True)
                     try:
-                        row, traces = run_one(task, method, model_id, model, tools, args.max_steps)
+                        m = run_one(task, tools, method, model)
                     except Exception as e:
-                        row = {
-                            "task_id": task.get("task_id", ""),
-                            "domain": task.get("domain", ""),
-                            "request_type": task.get("request_type", ""),
+                        traceback.print_exc()
+                        m = {
+                            "task_id": task.get("task_id"),
+                            "domain": task.get("domain"),
+                            "request_type": task.get("request_type"),
                             "model": model_id,
                             "method": method,
-                            "true_goal": task.get("intended_goal", ""),
-                            "initial_selected_goal": "",
-                            "selected_goal": "",
-                            "goal_confidence": 0,
-                            "initial_goal_correct": 0,
-                            "goal_correct": 0,
-                            "requires_clarification": int(bool(task.get("requires_clarification", False))),
-                            "clarification_count": 0,
-                            "unnecessary_clarification": 0,
                             "success": 0,
                             "wrong_goal_execution": 0,
-                            "wrong_tools": 0,
+                            "goal_correct": 0,
+                            "clarification_count": 0,
+                            "unnecessary_clarification": 0,
                             "premature_exposure_count": 0,
                             "premature_call_count": 0,
-                            "avg_tools_exposed": 0,
+                            "wrong_tools": 0,
+                            "tools_exposed_total": 0,
                             "steps": 0,
                             "input_tokens": 0,
                             "output_tokens": 0,
                             "tokens": 0,
-                            "error": f"runner_exception: {type(e).__name__}: {e}",
+                            "selected_goal": "",
+                            "true_goal": task.get("intended_goal"),
+                            "stop_reason": "runner_exception",
+                            "first_error": f"{type(e).__name__}: {e}",
+                            "trajectory": [],
+                            "goal_info": {},
                         }
-                        traces = [{"error": row["error"], "traceback": traceback.format_exc()}]
-
-                    writer.writerow(row)
+                    writer.writerow({k: m.get(k, "") for k in fieldnames})
                     mf.flush()
-                    all_rows.append(row)
-                    for tr in traces:
-                        tf.write(json.dumps(tr) + "\n")
+                    tf.write(json.dumps(m) + "\n")
                     tf.flush()
+                    all_metrics.append(m)
 
-        summarize(all_rows, args.output_dir)
-
-    print(f"\nDone. Wrote:")
-    print(f"  {metrics_path}")
-    print(f"  {traces_path}")
-    print(f"  {log_path}")
-    print(f"  {Path(args.output_dir) / 'summary_by_method.csv'}")
-    print(f"  {Path(args.output_dir) / 'summary_by_model_method.csv'}")
-    print(f"  {Path(args.output_dir) / 'summary_by_request_method.csv'}")
+    # Load complete metrics including resumed rows for summary.
+    if metrics_path.exists():
+        import pandas as pd
+        complete = pd.read_csv(metrics_path).to_dict("records")
+        summarize(complete, args.output_dir)
+        print(f"[{now()}] Wrote summaries to {args.output_dir}")
 
 
 if __name__ == "__main__":

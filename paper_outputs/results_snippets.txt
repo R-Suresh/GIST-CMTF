@@ -1,0 +1,12 @@
+Paper-ready headline results
+============================
+
+GIST-CMTF achieves 97.0% task success, compared with 53.5% for all-tools exposure, 56.4% for state-aware filtering, 80.1% for top-goal CMTF, 82.9% for semantic-goal CMTF, and 99.5% for gold-goal CMTF.
+
+GIST-CMTF reduces wrong-goal execution from 19.4% under top-goal CMTF to 2.5%, a relative reduction of 87.1%.
+
+Relative to semantic-goal CMTF, GIST-CMTF reduces wrong-goal execution from 16.7% to 2.5%, a relative reduction of 85.0%.
+
+GIST-CMTF preserves minimal tool exposure, exposing 1.0 tool per step on average, compared with 8.1 for state-aware filtering and 32.0 for all-tools exposure.
+
+GIST-CMTF uses 1186 tokens per task on average, compared with 4152 for all-tools exposure and 2084 for state-aware filtering.

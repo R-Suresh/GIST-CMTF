@@ -1,0 +1,11 @@
+request_type,domain,tasks
+ambiguous_goal,authorization,10
+ambiguous_goal,calendar,10
+ambiguous_goal,email,10
+ambiguous_goal,files,10
+clarification_required,authorization,10
+explicit_goal,calendar,20
+explicit_goal,email,10
+explicit_goal,files,10
+missing_variable,contacts,10
+missing_variable,files,20

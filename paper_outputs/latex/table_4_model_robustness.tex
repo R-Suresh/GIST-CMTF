@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\caption{Task success by model and method.}
+\label{tab:model-robustness}
+\begin{tabular}{lrrrrrr}
+\toprule
+model & all\_tools & state\_aware & top\_goal\_cmtf & semantic\_goal\_cmtf & gist\_cmtf & gold\_goal\_cmtf \\
+\midrule
+us.anthropic.claude-opus-4-8 & 0.975 & 0.983 & 0.883 & 0.833 & 1.000 & 1.000 \\
+us.anthropic.claude-sonnet-4-6 & 0.883 & 0.883 & 0.867 & 0.833 & 1.000 & 1.000 \\
+us.anthropic.claude-haiku-4-5-20251001-v1:0 & 0.292 & 0.400 & 0.775 & 0.833 & 0.983 & 1.000 \\
+openai.gpt-oss-120b-1:0 & 0.642 & 0.475 & 0.892 & 0.808 & 0.967 & 0.975 \\
+us.amazon.nova-premier-v1:0 & 0.383 & 0.475 & 0.708 & 0.825 & 0.975 & 0.992 \\
+us.amazon.nova-2-lite-v1:0 & 0.258 & 0.358 & 0.683 & 0.833 & 0.892 & 1.000 \\
+us.amazon.nova-pro-v1:0 & 0.308 & 0.375 & 0.800 & 0.833 & 0.975 & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table}

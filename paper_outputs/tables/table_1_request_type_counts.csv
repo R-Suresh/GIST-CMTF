@@ -1,0 +1,5 @@
+request_type,num_tasks
+ambiguous_goal,40
+clarification_required,10
+explicit_goal,40
+missing_variable,30

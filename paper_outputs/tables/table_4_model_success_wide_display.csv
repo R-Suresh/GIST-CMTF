@@ -1,0 +1,8 @@
+model,all_tools,state_aware,top_goal_cmtf,semantic_goal_cmtf,gist_cmtf,gold_goal_cmtf
+us.anthropic.claude-opus-4-8,0.975,0.983,0.883,0.833,1.0,1.0
+us.anthropic.claude-sonnet-4-6,0.883,0.883,0.867,0.833,1.0,1.0
+us.anthropic.claude-haiku-4-5-20251001-v1:0,0.292,0.4,0.775,0.833,0.983,1.0
+openai.gpt-oss-120b-1:0,0.642,0.475,0.892,0.808,0.967,0.975
+us.amazon.nova-premier-v1:0,0.383,0.475,0.708,0.825,0.975,0.992
+us.amazon.nova-2-lite-v1:0,0.258,0.358,0.683,0.833,0.892,1.0
+us.amazon.nova-pro-v1:0,0.308,0.375,0.8,0.833,0.975,1.0

@@ -1,0 +1,17 @@
+\begin{table}[t]
+\centering
+\caption{Aggregate downstream performance by filtering method.}
+\label{tab:main-results}
+\begin{tabular}{lrrrrrrrrrrrr}
+\toprule
+method & n & success & wrong\_goal\_execution & avg\_tools\_exposed & wrong\_tools & premature\_exposure & premature\_call & clarification\_count & unnecessary\_clarification & input\_tokens & output\_tokens & tokens \\
+\midrule
+all\_tools & 840 & 0.535 & 0.000 & 32.000 & 0.788 & 3.539 & 0.044 & 0.337 & 0.000 & 3789.785 & 362.017 & 4151.801 \\
+state\_aware & 840 & 0.564 & 0.000 & 8.123 & 0.844 & 0.000 & 0.000 & 0.468 & 0.017 & 1677.358 & 406.833 & 2084.192 \\
+top\_goal\_cmtf & 840 & 0.801 & 0.194 & 1.000 & 0.642 & 0.000 & 0.000 & 0.331 & 0.000 & 683.343 & 393.168 & 1076.511 \\
+semantic\_goal\_cmtf & 840 & 0.829 & 0.167 & 1.000 & 0.533 & 0.000 & 0.000 & 0.283 & 0.000 & 450.595 & 249.123 & 699.718 \\
+gist\_cmtf & 840 & 0.970 & 0.025 & 1.000 & 1.051 & 0.000 & 0.000 & 0.660 & 0.056 & 751.698 & 434.287 & 1185.985 \\
+gold\_goal\_cmtf & 840 & 0.995 & 0.000 & 1.000 & 0.332 & 0.000 & 0.000 & 0.167 & 0.000 & 440.201 & 248.714 & 688.915 \\
+\bottomrule
+\end{tabular}
+\end{table}

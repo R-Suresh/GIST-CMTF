@@ -1,0 +1,5 @@
+request_type,num_tasks,purpose
+explicit_goal,40,Clear user objective; no clarification should be needed.
+ambiguous_goal,40,Multiple plausible symbolic goals from vague user request.
+missing_variable,30,Goal is specified but required entity/permission/state variable is absent.
+clarification_required,10,Correct next action is clarification before downstream tool exposure.

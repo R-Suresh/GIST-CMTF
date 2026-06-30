@@ -1,0 +1,31 @@
+\begin{table}[t]
+\centering
+\caption{Performance by request type for key methods.}
+\label{tab:request-type}
+\begin{tabular}{llrrrrrrr}
+\toprule
+request\_type & method & n & success & wrong\_goal\_execution & avg\_tools\_exposed & clarification\_count & unnecessary\_clarification & tokens \\
+\midrule
+ambiguous\_goal & all\_tools & 280 & 0.714 & 0.000 & 32.000 & 0.518 & 0.000 & 3371.325 \\
+ambiguous\_goal & top\_goal\_cmtf & 280 & 0.529 & 0.468 & 1.000 & 0.314 & 0.000 & 1014.696 \\
+ambiguous\_goal & semantic\_goal\_cmtf & 280 & 0.500 & 0.500 & 1.000 & 0.125 & 0.000 & 584.607 \\
+ambiguous\_goal & gist\_cmtf & 280 & 0.975 & 0.021 & 1.000 & 0.975 & 0.000 & 1239.268 \\
+ambiguous\_goal & gold\_goal\_cmtf & 280 & 0.993 & 0.000 & 1.000 & 0.000 & 0.000 & 607.911 \\
+clarification\_required & all\_tools & 70 & 0.943 & 0.000 & 32.000 & 0.057 & 0.000 & 2453.500 \\
+clarification\_required & top\_goal\_cmtf & 70 & 0.900 & 0.100 & 1.000 & 0.729 & 0.000 & 1015.300 \\
+clarification\_required & semantic\_goal\_cmtf & 70 & 1.000 & 0.000 & 1.000 & 0.900 & 0.000 & 717.371 \\
+clarification\_required & gist\_cmtf & 70 & 1.000 & 0.000 & 1.000 & 0.914 & 0.000 & 1066.443 \\
+clarification\_required & gold\_goal\_cmtf & 70 & 1.000 & 0.000 & 1.000 & 0.000 & 0.000 & 462.486 \\
+explicit\_goal & all\_tools & 280 & 0.300 & 0.000 & 32.000 & 0.000 & 0.000 & 5559.325 \\
+explicit\_goal & top\_goal\_cmtf & 280 & 0.904 & 0.086 & 1.000 & 0.000 & 0.000 & 1059.964 \\
+explicit\_goal & semantic\_goal\_cmtf & 280 & 0.989 & 0.000 & 1.000 & 0.000 & 0.000 & 690.439 \\
+explicit\_goal & gist\_cmtf & 280 & 0.946 & 0.050 & 1.000 & 0.168 & 0.168 & 1113.914 \\
+explicit\_goal & gold\_goal\_cmtf & 280 & 1.000 & 0.000 & 1.000 & 0.000 & 0.000 & 690.732 \\
+missing\_variable & all\_tools & 210 & 0.471 & 0.000 & 32.000 & 0.638 & 0.000 & 3881.838 \\
+missing\_variable & top\_goal\_cmtf & 210 & 0.995 & 0.005 & 1.000 & 0.662 & 0.000 & 1201.395 \\
+missing\_variable & semantic\_goal\_cmtf & 210 & 0.995 & 0.000 & 1.000 & 0.667 & 0.000 & 859.686 \\
+missing\_variable & gist\_cmtf & 210 & 0.986 & 0.005 & 1.000 & 0.810 & 0.000 & 1250.881 \\
+missing\_variable & gold\_goal\_cmtf & 210 & 0.990 & 0.000 & 1.000 & 0.667 & 0.000 & 869.976 \\
+\bottomrule
+\end{tabular}
+\end{table}
